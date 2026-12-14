@@ -1,0 +1,118 @@
+name: Build ALAS aos-fix branch
+
+on:
+  push:
+    paths:
+      - ".github/workflows/aos-sync.yml"
+  schedule:
+    # 每小时检查一次；只在 ALAS 上游 master 变化时重建 aos-fix。
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild even if ALAS upstream has not changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aos-alas-fix-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check whether a rebuild is needed
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream=$(git ls-remote https://github.com/LmeSzinc/AzurLaneAutoScript.git refs/heads/master | awk '{print $1}')
+          parent=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/commits/aos-fix" \
+            | jq -r '.parents[0].sha // empty' 2>/dev/null || true)
+          force="${{ inputs.force || 'false' }}"
+          if [ "${{ github.event_name }}" = "push" ] || [ "$force" = "true" ] \
+             || [ -z "$parent" ] || [ "$upstream" != "$parent" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push aos-fix
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/aos_display_fix.patch <<'AOS_PATCH_EOF'
+          diff --git a/module/ui/ui.py b/module/ui/ui.py
+          index 2968499..e9791e6 100644
+          --- a/module/ui/ui.py
+          +++ b/module/ui/ui.py
+          @@ -635,3 +635,49 @@ class UI(InfoHandler):
+                       self.interval_reset(RAID_CHECK)
+                   if button == SHOP_GOTO_SUPPLY_PACK:
+                       self.interval_reset(EXCHANGE_CHECK)
+          +
+          +
+          +# --- ALAS-AOS Android 17 display detection fix (runtime patch) ---
+          +# Xiaomi/Android 17 renders `dumpsys window displays` with the next display
+          +# header glued after the previous block's "mImeWindow=null" on the same line.
+          +# The shipped ALAS-AOS parser only accepts headers at line start, so it
+          +# returned an empty foreground package for the virtual display and made
+          +# ALAS treat a running game as dead. Also filter the huge window list so it
+          +# fits the bridge's 64 KiB shell output cap.
+          +try:
+          +    import re as _aos_re
+          +    from module.device.method import alasaos as _aos_method
+          +
+          +    if not getattr(_aos_method, '_alasaos_runtime_fix', False):
+          +        def _aos_display_foreground_package(output, display_id):
+          +            headers = list(_aos_re.finditer(
+          +                r'Display(?:[ \t]*:[ \t]*mDisplayId=|[ \t]+(?:displayId=|mDisplayId=)?)(\d+)\b',
+          +                output))
+          +            for index, header in enumerate(headers):
+          +                if int(header.group(1)) != display_id:
+          +                    continue
+          +                end = headers[index + 1].start() if index + 1 < len(headers) else len(output)
+          +                block = output[header.end():end]
+          +                for pattern in (
+          +                    r'mCurrentFocus=Window\{[^\n}]*?\s([\w.]+)/[\w.$]+',
+          +                    r'mFocusedApp=[^\n]*?ActivityRecord\{[^\n}]*?\s([\w.]+)/[\w.$]+',
+          +                ):
+          +                    match = _aos_re.search(pattern, block)
+          +                    if match:
+          +                        return match.group(1)
+          +                return ''
+          +            return ''
+          +
+          +        _aos_method._display_foreground_package = _aos_display_foreground_package
+          +
+          +        _aos_original_shell_output = _aos_method.AlasAos.alasaos_shell_output
+          +        def _aos_shell_output(self, cmd, *args, **kwargs):
+          +            if cmd == 'dumpsys window windows':
+          +                cmd = ("dumpsys window windows | grep -E "
+          +                       "'^[[:space:]]*Window #[0-9]+ Window|^[[:space:]]*mDisplayId='")
+          +            return _aos_original_shell_output(self, cmd, *args, **kwargs)
+          +        _aos_method.AlasAos.alasaos_shell_output = _aos_shell_output
+          +        _aos_method._alasaos_runtime_fix = True
+          +        print('AlasAos runtime fix active: display parser + window filter', flush=True)
+          +except Exception as _aos_error:
+          +    print(f'AlasAos runtime fix not applied: {_aos_error!r}', flush=True)
+          AOS_PATCH_EOF
+          rm -rf work && mkdir work && cd work
+          git init -q
+          git remote add upstream https://github.com/LmeSzinc/AzurLaneAutoScript.git
+          git fetch --depth=1 upstream master
+          git checkout -q FETCH_HEAD
+          upstream_short=$(git rev-parse --short HEAD)
+          git apply --index /tmp/aos_display_fix.patch
+          git config user.name "aos-sync-bot"
+          git config user.email "aos-sync-bot@users.noreply.github.com"
+          git commit -q -m "Apply AOS display fix on ALAS ${upstream_short}"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:refs/heads/aos-fix
