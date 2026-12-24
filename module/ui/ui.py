@@ -635,3 +635,49 @@ class UI(InfoHandler):
             self.interval_reset(RAID_CHECK)
         if button == SHOP_GOTO_SUPPLY_PACK:
             self.interval_reset(EXCHANGE_CHECK)
+
+
+# --- ALAS-AOS Android 17 display detection fix (runtime patch) ---
+# Xiaomi/Android 17 renders `dumpsys window displays` with the next display
+# header glued after the previous block's "mImeWindow=null" on the same line.
+# The shipped ALAS-AOS parser only accepts headers at line start, so it
+# returned an empty foreground package for the virtual display and made
+# ALAS treat a running game as dead. Also filter the huge window list so it
+# fits the bridge's 64 KiB shell output cap.
+try:
+    import re as _aos_re
+    from module.device.method import alasaos as _aos_method
+
+    if not getattr(_aos_method, '_alasaos_runtime_fix', False):
+        def _aos_display_foreground_package(output, display_id):
+            headers = list(_aos_re.finditer(
+                r'Display(?:[ \t]*:[ \t]*mDisplayId=|[ \t]+(?:displayId=|mDisplayId=)?)(\d+)\b',
+                output))
+            for index, header in enumerate(headers):
+                if int(header.group(1)) != display_id:
+                    continue
+                end = headers[index + 1].start() if index + 1 < len(headers) else len(output)
+                block = output[header.end():end]
+                for pattern in (
+                    r'mCurrentFocus=Window\{[^\n}]*?\s([\w.]+)/[\w.$]+',
+                    r'mFocusedApp=[^\n]*?ActivityRecord\{[^\n}]*?\s([\w.]+)/[\w.$]+',
+                ):
+                    match = _aos_re.search(pattern, block)
+                    if match:
+                        return match.group(1)
+                return ''
+            return ''
+
+        _aos_method._display_foreground_package = _aos_display_foreground_package
+
+        _aos_original_shell_output = _aos_method.AlasAos.alasaos_shell_output
+        def _aos_shell_output(self, cmd, *args, **kwargs):
+            if cmd == 'dumpsys window windows':
+                cmd = ("dumpsys window windows | grep -E "
+                       "'^[[:space:]]*Window #[0-9]+ Window|^[[:space:]]*mDisplayId='")
+            return _aos_original_shell_output(self, cmd, *args, **kwargs)
+        _aos_method.AlasAos.alasaos_shell_output = _aos_shell_output
+        _aos_method._alasaos_runtime_fix = True
+        print('AlasAos runtime fix active: display parser + window filter', flush=True)
+except Exception as _aos_error:
+    print(f'AlasAos runtime fix not applied: {_aos_error!r}', flush=True)
