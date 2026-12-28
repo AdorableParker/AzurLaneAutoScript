@@ -105,6 +105,85 @@ jobs:
           +except Exception as _aos_error:
           +    print(f'AlasAos runtime fix not applied: {_aos_error!r}', flush=True)
           AOS_PATCH_EOF
+          cat > /tmp/aos_enhance_retire.patch <<'AOS_RETIRE_EOF'
+          diff --git a/module/retire/retirement.py b/module/retire/retirement.py
+          index ca74cae..bde549a 100644
+          --- a/module/retire/retirement.py
+          +++ b/module/retire/retirement.py
+          @@ -460,20 +460,25 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+                           self.dock_favourite_set(False, wait_loading=False)
+                           self.dock_filter_set()
+                           total = self.retire_ships_one_click()
+          -            if self.server_support_quick_retire_setting_fallback():
+          -                # Some users may have already set filter_5='all', try with it first
+          -                if not total:
+          -                    logger.warning('No ship retired, trying to reset the first 4 quick retire settings')
+          -                    self.quick_retire_setting_set(filter_5=None)
+          -                    total = self.retire_ships_one_click()
+          -                if not total:
+          -                    logger.warning('No ship retired, trying to reset quick retire settings to "keep_limit_break"')
+          -                    self.quick_retire_setting_set(filter_5='keep_limit_break')
+          -                    total = self.retire_ships_one_click()
+          -                if not total and self.config.OneClickRetire_KeepLimitBreak == 'do_not_keep':
+          -                    logger.warning('No ship retired, trying to reset quick retire settings to "all"')
+          -                    self.quick_retire_setting_set('all')
+          -                    total = self.retire_ships_one_click()
+          +            if not total and self.server_support_quick_retire_setting_fallback():
+          +                try:
+          +                    # Some users may have already set filter_5='all', try with it first
+          +                    if not total:
+          +                        logger.warning('No ship retired, trying to reset the first 4 quick retire settings')
+          +                        self.quick_retire_setting_set(filter_5=None)
+          +                        total = self.retire_ships_one_click()
+          +                    if not total:
+          +                        logger.warning('No ship retired, trying to reset quick retire settings to "keep_limit_break"')
+          +                        self.quick_retire_setting_set(filter_5='keep_limit_break')
+          +                        total = self.retire_ships_one_click()
+          +                    if not total and self.config.OneClickRetire_KeepLimitBreak == 'do_not_keep':
+          +                        logger.warning('No ship retired, trying to reset quick retire settings to "all"')
+          +                        self.quick_retire_setting_set('all')
+          +                        total = self.retire_ships_one_click()
+          +                finally:
+          +                    # AOS fork: the expansion is temporary. Restore the personal
+          +                    # quick retire configuration even when retirement fails.
+          +                    self.quick_retire_setting_restore()
+                       total += self.retire_gems_farming_flagships(keep_one=total > 0)
+                       if not total:
+                           logger.critical('No ship retired')
+          diff --git a/module/retire/setting.py b/module/retire/setting.py
+          index 35baeb4..8d53c7a 100644
+          --- a/module/retire/setting.py
+          +++ b/module/retire/setting.py
+          @@ -91,6 +91,27 @@ class QuickRetireSettingHandler(UI):
+                   self.retire_setting.set(filter_5=filter_5)
+                   self._retire_setting_quit()
+           
+          +    def quick_retire_setting_restore(self):
+          +        """
+          +        AOS fork: restore the personal quick retire configuration after the temporary
+          +        default expansion. The target is hardcoded to R + SR (N off), keep the
+          +        "do not keep max LB duplicates" and "keep enough to max LB" options.
+          +        No snapshot or persistence is used.
+          +        """
+          +        self._retire_setting_enter()
+          +        self.retire_setting.need_deselect = True
+          +        try:
+          +            self.retire_setting.set(
+          +                filter_1='R',
+          +                filter_2='E',
+          +                filter_3=[],
+          +                filter_4='all',
+          +                filter_5='keep_limit_break',
+          +            )
+          +        finally:
+          +            self.retire_setting.need_deselect = False
+          +            self._retire_setting_quit()
+          +
+               def server_support_quick_retire_setting_fallback(self):
+                   """
+                   Fallback to the correct quick retire settings if user has wrong set.
+
+          AOS_RETIRE_EOF
           rm -rf work && mkdir work && cd work
           git init -q
           git remote add upstream https://github.com/LmeSzinc/AzurLaneAutoScript.git
@@ -112,6 +191,7 @@ jobs:
           git checkout -q FETCH_HEAD
           upstream_short=$(git rev-parse --short HEAD)
           git apply --index /tmp/aos_display_fix.patch
+          git apply --index /tmp/aos_enhance_retire.patch
           git config user.name "aos-sync-bot"
           git config user.email "aos-sync-bot@users.noreply.github.com"
           git commit -q -m "Apply AOS display fix on ALAS ${upstream_short}"
