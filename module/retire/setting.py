@@ -91,6 +91,27 @@ class QuickRetireSettingHandler(UI):
         self.retire_setting.set(filter_5=filter_5)
         self._retire_setting_quit()
 
+    def quick_retire_setting_restore(self):
+        """
+        AOS fork: restore the personal quick retire configuration after the temporary
+        default expansion. The target is hardcoded to R + SR (N off), keep the
+        "do not keep max LB duplicates" and "keep enough to max LB" options.
+        No snapshot or persistence is used.
+        """
+        self._retire_setting_enter()
+        self.retire_setting.need_deselect = True
+        try:
+            self.retire_setting.set(
+                filter_1='R',
+                filter_2='E',
+                filter_3=[],
+                filter_4='all',
+                filter_5='keep_limit_break',
+            )
+        finally:
+            self.retire_setting.need_deselect = False
+            self._retire_setting_quit()
+
     def server_support_quick_retire_setting_fallback(self):
         """
         Fallback to the correct quick retire settings if user has wrong set.

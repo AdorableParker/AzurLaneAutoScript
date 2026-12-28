@@ -460,20 +460,25 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
                 self.dock_favourite_set(False, wait_loading=False)
                 self.dock_filter_set()
                 total = self.retire_ships_one_click()
-            if self.server_support_quick_retire_setting_fallback():
-                # Some users may have already set filter_5='all', try with it first
-                if not total:
-                    logger.warning('No ship retired, trying to reset the first 4 quick retire settings')
-                    self.quick_retire_setting_set(filter_5=None)
-                    total = self.retire_ships_one_click()
-                if not total:
-                    logger.warning('No ship retired, trying to reset quick retire settings to "keep_limit_break"')
-                    self.quick_retire_setting_set(filter_5='keep_limit_break')
-                    total = self.retire_ships_one_click()
-                if not total and self.config.OneClickRetire_KeepLimitBreak == 'do_not_keep':
-                    logger.warning('No ship retired, trying to reset quick retire settings to "all"')
-                    self.quick_retire_setting_set('all')
-                    total = self.retire_ships_one_click()
+            if not total and self.server_support_quick_retire_setting_fallback():
+                try:
+                    # Some users may have already set filter_5='all', try with it first
+                    if not total:
+                        logger.warning('No ship retired, trying to reset the first 4 quick retire settings')
+                        self.quick_retire_setting_set(filter_5=None)
+                        total = self.retire_ships_one_click()
+                    if not total:
+                        logger.warning('No ship retired, trying to reset quick retire settings to "keep_limit_break"')
+                        self.quick_retire_setting_set(filter_5='keep_limit_break')
+                        total = self.retire_ships_one_click()
+                    if not total and self.config.OneClickRetire_KeepLimitBreak == 'do_not_keep':
+                        logger.warning('No ship retired, trying to reset quick retire settings to "all"')
+                        self.quick_retire_setting_set('all')
+                        total = self.retire_ships_one_click()
+                finally:
+                    # AOS fork: the expansion is temporary. Restore the personal
+                    # quick retire configuration even when retirement fails.
+                    self.quick_retire_setting_restore()
             total += self.retire_gems_farming_flagships(keep_one=total > 0)
             if not total:
                 logger.critical('No ship retired')
